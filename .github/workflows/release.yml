@@ -28,4 +28,4 @@ jobs:
           chmod +x penbridge
           gh release create "$GITHUB_REF_NAME" penbridge \
             --title "PenBridge ${GITHUB_REF_NAME#v}" \
-            --notes-file notes.md --prerelease
+            --notes-file notes.md
