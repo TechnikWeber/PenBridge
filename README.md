@@ -59,8 +59,14 @@ We have also written and tested a small fix for Wine's mount manager:
 [`docs/wine-16091-removable-drives.patch`](docs/wine-16091-removable-drives.patch).
 With it, Wine reports udisks-mounted USB sticks as removable drives, and the
 tiptoi Manager (and other affected programs) finds the pen without PenBridge's
-workaround. It only changes `mountmgr.so` and applies to Wine 11.x. Once it is
-part of a Wine release, PenBridge's `T:` drive will simply be unnecessary.
+workaround. It only changes `mountmgr.so` and applies to Wine 11.x.
+
+The patch was written with the help of an AI assistant. WineHQ does not accept
+LLM-generated code, so we have **not** submitted it to Wine; it is here for
+people who build Wine themselves and as a pointer for Wine developers. The
+analysis and test results are in
+[bug 16091](https://bugs.winehq.org/show_bug.cgi?id=16091). Once Wine fixes
+the bug, PenBridge's `T:` drive will simply be unnecessary.
 
 ## Install
 

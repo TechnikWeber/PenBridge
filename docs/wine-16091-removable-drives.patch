@@ -6,6 +6,9 @@ Applies to Wine 11.x and current master. Tested with wine-11.21 on Fedora 45
 returns DRIVE_REMOVABLE instead of DRIVE_FIXED and the tiptoi Manager finds it
 without PenBridge's T: workaround.
 
+Written with the help of an AI assistant. WineHQ does not accept LLM-generated
+code, so this patch has not been submitted upstream.
+
 Wine-Bug: https://bugs.winehq.org/show_bug.cgi?id=16091
 ---
 diff --git a/dlls/mountmgr.sys/dbus.c b/dlls/mountmgr.sys/dbus.c
