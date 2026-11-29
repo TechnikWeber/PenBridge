@@ -1,0 +1,601 @@
+#!/usr/bin/env bash
+# German typographic quotes in messages are intentional.
+# shellcheck disable=SC1111
+# PenBridge – run the Ravensburger tiptoi® Manager on Linux with Wine,
+# including USB pen detection.
+#
+# tiptoi® is a registered trademark of Ravensburger AG. PenBridge is an
+# independent community project and is not affiliated with Ravensburger.
+#
+# https://github.com/TechnikWeber/PenBridge – MIT License
+
+set -uo pipefail
+
+VERSION="0.1.0"
+REPO_URL="https://github.com/TechnikWeber/PenBridge"
+DOWNLOAD_PAGE="https://www.ravensburger.de/de-DE/entdecken/tiptoi/tiptoi-manager"
+
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+DATA_DIR="$DATA_HOME/penbridge"
+PREFIX="$DATA_DIR/prefix"
+PEN_LINK="$DATA_DIR/pen"          # T: points here, this points to the mounted pen
+NO_PEN="$DATA_DIR/.no-pen"        # never created: dangling target = "no pen"
+SELF_COPY="$DATA_DIR/penbridge"
+ICON_FILE="$DATA_DIR/icon.png"
+BIN_LINK="$HOME/.local/bin/penbridge"
+DESKTOP_FILE="$DATA_HOME/applications/penbridge.desktop"
+DRIVE="t"                         # Windows drive letter used for the pen
+LOG_FILE="$DATA_DIR/penbridge.log"
+
+# --------------------------------------------------------------------------
+# Language: German if the desktop runs in German, English otherwise
+# --------------------------------------------------------------------------
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in
+    de*) IS_DE=1 ;;
+    *)   IS_DE=0 ;;
+esac
+L() { if [[ $IS_DE == 1 ]]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+
+TITLE="PenBridge"
+
+# --------------------------------------------------------------------------
+# Dialogs: kdialog on KDE, zenity elsewhere, plain terminal as fallback
+# --------------------------------------------------------------------------
+UI="tty"
+if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" && "${PENBRIDGE_UI:-}" != "tty" ]]; then
+    if [[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* ]] && command -v kdialog >/dev/null; then
+        UI="kdialog"
+    elif command -v zenity >/dev/null; then
+        UI="zenity"
+    elif command -v kdialog >/dev/null; then
+        UI="kdialog"
+    fi
+fi
+[[ -n "${PENBRIDGE_UI:-}" && "${PENBRIDGE_UI}" != "auto" ]] && UI="$PENBRIDGE_UI"
+
+log() { mkdir -p "$DATA_DIR" 2>/dev/null; printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG_FILE" 2>/dev/null; }
+
+ui_info() {
+    case "$UI" in
+        kdialog) kdialog --title "$TITLE" --msgbox "$1" 2>/dev/null ;;
+        zenity)  zenity --info --title="$TITLE" --width=460 --no-markup --text="$1" 2>/dev/null ;;
+        *)       printf '\n%s\n\n' "$1" ;;
+    esac
+}
+
+ui_error() {
+    log "ERROR: $1"
+    case "$UI" in
+        kdialog) kdialog --title "$TITLE" --error "$1" 2>/dev/null ;;
+        zenity)  zenity --error --title="$TITLE" --width=460 --no-markup --text="$1" 2>/dev/null ;;
+        *)       printf '\n%s: %s\n\n' "$(L "Error" "Fehler")" "$1" >&2 ;;
+    esac
+}
+
+# ui_question TEXT -> 0 = yes, 1 = no
+ui_question() {
+    case "$UI" in
+        kdialog) kdialog --title "$TITLE" --yesno "$1" 2>/dev/null ;;
+        zenity)  zenity --question --title="$TITLE" --width=460 --no-markup --text="$1" 2>/dev/null ;;
+        *)
+            local answer
+            [[ -t 0 ]] || return 1
+            read -r -p "$1 [$(L "y/N" "j/N")] " answer
+            [[ "$answer" =~ ^[yYjJ] ]]
+            ;;
+    esac
+}
+
+ui_notify() {
+    if command -v notify-send >/dev/null && [[ "$UI" != "tty" ]]; then
+        notify-send -a "$TITLE" -i "${ICON_FILE:-input-tablet}" "$TITLE" "$1" 2>/dev/null || true
+    fi
+    [[ "$UI" == "tty" ]] && printf '%s\n' "$1"
+    return 0
+}
+
+# ui_pick_exe -> prints chosen path
+ui_pick_exe() {
+    local start="$1"
+    case "$UI" in
+        kdialog) kdialog --title "$TITLE" --getopenfilename "$start" "*.exe *.EXE|Windows installer (*.exe)" 2>/dev/null ;;
+        zenity)  zenity --file-selection --title="$(L "Select the tiptoi Manager installer (.exe)" "tiptoi-Manager-Installer (.exe) auswählen")" \
+                     --filename="$start/" --file-filter="*.exe *.EXE" 2>/dev/null ;;
+        *)
+            local p
+            [[ -t 0 ]] || return 1
+            read -r -e -p "$(L "Path to tiptoi_Manager_Installer.exe: " "Pfad zur tiptoi_Manager_Installer.exe: ")" p
+            printf '%s' "${p/#\~/$HOME}"
+            ;;
+    esac
+}
+
+ui_textfile() {
+    case "$UI" in
+        kdialog) kdialog --title "$TITLE" --textbox "$1" 720 520 2>/dev/null ;;
+        zenity)  zenity --text-info --title="$TITLE" --width=720 --height=520 --filename="$1" 2>/dev/null ;;
+        *)       cat "$1" ;;
+    esac
+}
+
+# run_with_progress TEXT CMD... – shows a busy indicator while CMD runs
+run_with_progress() {
+    local text="$1"; shift
+    case "$UI" in
+        zenity)
+            "$@" &
+            local pid=$!
+            ( while kill -0 "$pid" 2>/dev/null; do echo "# $text"; sleep 1; done ) \
+                | zenity --progress --pulsate --auto-close --no-cancel --title="$TITLE" --width=460 --text="$text" 2>/dev/null &
+            wait "$pid"
+            ;;
+        kdialog)
+            kdialog --title "$TITLE" --passivepopup "$text" 30 2>/dev/null &
+            "$@"
+            ;;
+        *)
+            printf '%s\n' "$text"
+            "$@"
+            ;;
+    esac
+}
+
+# --------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------
+# Read one KEY from /etc/os-release without sourcing it
+os_release() {
+    sed -n "s/^$1=//p" /etc/os-release 2>/dev/null | head -n1 | tr -d "\"'"
+}
+
+distro_id() {
+    printf '%s %s' "$(os_release ID)" "$(os_release ID_LIKE)"
+}
+
+# Command (without sudo) that installs Wine on this distribution
+wine_install_cmd() {
+    local d; d=" $(distro_id) "
+    case "$d" in
+        *" fedora "*|*" rhel "*|*" centos "*|*" nobara "*)
+            echo "dnf install -y wine" ;;
+        *" ubuntu "*|*" debian "*|*" linuxmint "*|*" pop "*|*" elementary "*|*" zorin "*)
+            echo "dpkg --add-architecture i386 && apt-get update && apt-get install -y wine wine64 wine32:i386" ;;
+        *" arch "*|*" manjaro "*|*" endeavouros "*|*" cachyos "*|*" garuda "*)
+            echo "pacman -S --needed --noconfirm wine" ;;
+        *" opensuse"*|*" suse "*|*" sles "*)
+            echo "zypper --non-interactive install wine" ;;
+        *" solus "*)
+            echo "eopkg install -y wine" ;;
+        *" void "*)
+            echo "xbps-install -Sy wine" ;;
+        *) echo "" ;;
+    esac
+}
+
+wine_major() {
+    wine --version 2>/dev/null | sed -n 's/^wine-\([0-9]\+\).*/\1/p'
+}
+
+wenv() {
+    env WINEPREFIX="$PREFIX" WINEDEBUG="-all" WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" "$@"
+}
+
+find_app_exe() {
+    [[ -d "$PREFIX/drive_c" ]] || return 1
+    find "$PREFIX/drive_c" -maxdepth 4 -type f -iname 'tiptoi*manager.exe' ! -iname 'unins*' 2>/dev/null | head -n1
+}
+
+is_installed() { [[ -n "$(find_app_exe)" ]]; }
+
+download_dirs() {
+    local d
+    if command -v xdg-user-dir >/dev/null; then
+        d=$(xdg-user-dir DOWNLOAD 2>/dev/null)
+        [[ -n "$d" && -d "$d" ]] && echo "$d"
+    fi
+    for d in "$HOME/Downloads" "$HOME/Download" "$HOME/Desktop" "$HOME/Schreibtisch" "$HOME"; do
+        [[ -d "$d" ]] && echo "$d"
+    done
+}
+
+find_installer() {
+    local d
+    while read -r d; do
+        find "$d" -maxdepth 1 -type f -iname 'tiptoi*manager*.exe' -printf '%T@ %p\n' 2>/dev/null
+    done < <(download_dirs | awk '!seen[$0]++') | sort -rn | head -n1 | cut -d' ' -f2-
+}
+
+# Parse one line of `lsblk -P` (KEY="value" ...) into the associative array F.
+# lsblk escapes special characters as \xNN, which printf %b decodes.
+parse_lsblk_line() {
+    local rest="$1" re='^ *([A-Z:]+)="([^"]*)"(.*)$'
+    F=()
+    while [[ $rest =~ $re ]]; do
+        F["${BASH_REMATCH[1]}"]="$(printf '%b' "${BASH_REMATCH[2]}")"
+        rest="${BASH_REMATCH[3]}"
+    done
+}
+
+# Prints "DEVICE<TAB>MOUNTPOINT" of the first tiptoi pen found (mountpoint may be empty).
+# A pen is recognised by its volume label "tiptoi" or the USB vendor "Tiptoi".
+find_pen() {
+    local line
+    local -A F=() vendor_of=()
+    while IFS= read -r line; do
+        parse_lsblk_line "$line"
+        [[ -n "${F[NAME]:-}" ]] && vendor_of["${F[NAME]}"]="${F[VENDOR]:-}"
+    done < <(lsblk -P -p -d -o NAME,VENDOR 2>/dev/null)
+
+    while IFS= read -r line; do
+        parse_lsblk_line "$line"
+        [[ -n "${F[FSTYPE]:-}" && -n "${F[NAME]:-}" ]] || continue
+        local label="${F[LABEL]:-}" vendor="${vendor_of[${F[NAME]}]:-}"
+        [[ -z "$vendor" && -n "${F[PKNAME]:-}" ]] && vendor="${vendor_of[${F[PKNAME]}]:-}"
+        vendor="${vendor// /}"
+        if [[ "${label,,}" == "tiptoi" || "${vendor,,}" == "tiptoi" ]]; then
+            printf '%s\t%s\n' "${F[NAME]}" "${F[MOUNTPOINT]:-}"
+            return 0
+        fi
+    done < <(lsblk -P -p -o NAME,LABEL,FSTYPE,MOUNTPOINT,PKNAME 2>/dev/null)
+    return 1
+}
+
+mount_pen() {
+    udisksctl mount -b "$1" --no-user-interaction >/dev/null 2>&1 \
+        || udisksctl mount -b "$1" >/dev/null 2>&1
+}
+
+# Point T: at the mounted pen (or at nothing)
+update_pen_link() {
+    local target="${1:-}"
+    if [[ -n "$target" && -d "$target" ]]; then
+        [[ "$(readlink "$PEN_LINK" 2>/dev/null)" == "$target" ]] || ln -sfn "$target" "$PEN_LINK"
+    else
+        [[ "$(readlink "$PEN_LINK" 2>/dev/null)" == "$NO_PEN" ]] || ln -sfn "$NO_PEN" "$PEN_LINK"
+    fi
+}
+
+# The actual fix: a static drive T: of type "floppy" (= DRIVE_REMOVABLE).
+# Wine reports udisks-mounted USB sticks as DRIVE_FIXED (WineHQ bug 16091),
+# so the tiptoi Manager ignores them.
+ensure_drive_mapping() {
+    mkdir -p "$PREFIX/dosdevices"
+    ln -sfn "$PEN_LINK" "$PREFIX/dosdevices/$DRIVE:"
+    [[ -e "$PEN_LINK" || -L "$PEN_LINK" ]] || ln -sfn "$NO_PEN" "$PEN_LINK"
+    if ! grep -q "^\"$DRIVE:\"=\"floppy\"" "$PREFIX/system.reg" 2>/dev/null; then
+        wenv wine reg add 'HKLM\Software\Wine\Drives' /v "$DRIVE:" /t REG_SZ /d floppy /f >/dev/null 2>&1
+        wenv wineserver -w 2>/dev/null
+    fi
+}
+
+# --------------------------------------------------------------------------
+# Wine check / installation
+# --------------------------------------------------------------------------
+ensure_wine() {
+    if command -v wine >/dev/null; then
+        local major; major=$(wine_major)
+        if [[ -n "$major" && "$major" -lt 8 ]]; then
+            ui_info "$(L "Your Wine version ($(wine --version)) is quite old. The tiptoi Manager needs a recent Wine (9 or newer recommended). PenBridge will try anyway." \
+                         "Deine Wine-Version ($(wine --version)) ist recht alt. Der tiptoi Manager braucht ein aktuelles Wine (empfohlen: 9 oder neuer). PenBridge versucht es trotzdem.")"
+        fi
+        return 0
+    fi
+
+    local cmd; cmd=$(wine_install_cmd)
+    if [[ -z "$cmd" ]]; then
+        ui_error "$(L "Wine is not installed and PenBridge does not know your distribution. Please install Wine with your package manager or software centre and start PenBridge again." \
+                      "Wine ist nicht installiert und PenBridge kennt deine Distribution nicht. Bitte installiere Wine über die Paketverwaltung oder das Software-Center und starte PenBridge erneut.")"
+        return 1
+    fi
+
+    if ui_question "$(L "PenBridge needs Wine to run the tiptoi Manager, but Wine is not installed yet.
+
+Install it now? You will be asked for your password.
+
+Command: sudo $cmd" \
+                        "PenBridge braucht Wine, um den tiptoi Manager auszuführen. Wine ist noch nicht installiert.
+
+Jetzt installieren? Dafür wird dein Passwort abgefragt.
+
+Befehl: sudo $cmd")"; then
+        local ok=1
+        if command -v pkexec >/dev/null && [[ "$UI" != "tty" ]]; then
+            pkexec sh -c "$cmd" && ok=0
+        elif [[ -t 0 ]]; then
+            sudo sh -c "$cmd" && ok=0
+        fi
+        if [[ $ok == 0 ]] && command -v wine >/dev/null; then
+            return 0
+        fi
+    fi
+    ui_error "$(L "Wine is still missing. Please open a terminal and run:
+
+sudo $cmd
+
+Then start PenBridge again." \
+                  "Wine fehlt noch. Bitte öffne ein Terminal und führe aus:
+
+sudo $cmd
+
+Danach PenBridge erneut starten.")"
+    return 1
+}
+
+# --------------------------------------------------------------------------
+# Commands
+# --------------------------------------------------------------------------
+install_self() {
+    mkdir -p "$DATA_DIR" "$(dirname "$BIN_LINK")" "$(dirname "$DESKTOP_FILE")"
+    local me; me=$(readlink -f "${BASH_SOURCE[0]}")
+    if [[ "$me" != "$(readlink -f "$SELF_COPY" 2>/dev/null)" ]]; then
+        cp -f "$me" "$SELF_COPY"
+    fi
+    chmod +x "$SELF_COPY"
+    ln -sfn "$SELF_COPY" "$BIN_LINK"
+
+    # Icon: extracted from the installed program if icoutils are available
+    local exe icon="input-tablet"
+    exe=$(find_app_exe)
+    if [[ -n "$exe" ]] && command -v wrestool >/dev/null && command -v icotool >/dev/null; then
+        local tmp; tmp=$(mktemp -d)
+        if wrestool -x -t 14 "$exe" -o "$tmp" 2>/dev/null; then
+            local ico; ico=$(find "$tmp" -name '*.ico' | head -n1)
+            if [[ -n "$ico" ]] && icotool -x -o "$tmp" "$ico" 2>/dev/null; then
+                local best; best=$(find "$tmp" -name '*.png' -printf '%s %p\n' | sort -rn | head -n1 | cut -d' ' -f2-)
+                [[ -n "$best" ]] && cp -f "$best" "$ICON_FILE" && icon="$ICON_FILE"
+            fi
+        fi
+        rm -rf "$tmp"
+    fi
+    [[ -f "$ICON_FILE" ]] && icon="$ICON_FILE"
+
+    cat >"$DESKTOP_FILE" <<EOF
+[Desktop Entry]
+Type=Application
+Name=tiptoi® Manager
+GenericName=$(L "tiptoi pen manager (via PenBridge)" "tiptoi-Stift verwalten (über PenBridge)")
+Comment=$(L "Manage your tiptoi pen on Linux" "tiptoi-Stift unter Linux verwalten")
+Exec="$SELF_COPY" run
+Icon=$icon
+Terminal=false
+Categories=Education;Utility;
+Keywords=tiptoi;Ravensburger;pen;Stift;
+StartupWMClass=tiptoi® manager.exe
+Actions=doctor;uninstall;
+
+[Desktop Action doctor]
+Name=$(L "PenBridge diagnostics" "PenBridge-Diagnose")
+Exec="$SELF_COPY" doctor
+
+[Desktop Action uninstall]
+Name=$(L "Uninstall PenBridge" "PenBridge deinstallieren")
+Exec="$SELF_COPY" uninstall
+EOF
+    command -v update-desktop-database >/dev/null && update-desktop-database "$(dirname "$DESKTOP_FILE")" >/dev/null 2>&1
+    return 0
+}
+
+do_install() {
+    local installer="${1:-}"
+
+    ensure_wine || return 1
+
+    if [[ -z "$installer" ]]; then
+        installer=$(find_installer)
+        if [[ -n "$installer" ]]; then
+            ui_question "$(L "Found the tiptoi Manager installer:
+
+$installer
+
+Install it now?" "Installer des tiptoi Managers gefunden:
+
+$installer
+
+Jetzt installieren?")" || installer=""
+        fi
+    fi
+    if [[ -z "$installer" ]]; then
+        if ui_question "$(L "PenBridge needs the official tiptoi Manager for Windows (tiptoi_Manager_Installer.exe) from Ravensburger.
+
+Open the download page now? Download the Windows version, then start PenBridge again – it will find the file in your Downloads folder.
+
+Choose \"No\" if you already have the file and want to select it." \
+                            "PenBridge braucht den offiziellen tiptoi Manager für Windows (tiptoi_Manager_Installer.exe) von Ravensburger.
+
+Download-Seite jetzt öffnen? Lade die Windows-Version herunter und starte PenBridge danach erneut – die Datei im Download-Ordner wird automatisch gefunden.
+
+Wähle „Nein“, wenn du die Datei schon hast und sie auswählen möchtest.")"; then
+            xdg-open "$DOWNLOAD_PAGE" >/dev/null 2>&1 &
+            [[ "$UI" == "tty" ]] && printf '%s\n' "$DOWNLOAD_PAGE"
+            return 0
+        fi
+        installer=$(ui_pick_exe "$(download_dirs | head -n1)")
+        [[ -n "$installer" ]] || return 1
+    fi
+    if [[ ! -f "$installer" ]]; then
+        ui_error "$(L "File not found: $installer" "Datei nicht gefunden: $installer")"
+        return 1
+    fi
+
+    log "install from $installer, $(wine --version 2>/dev/null)"
+    mkdir -p "$DATA_DIR"
+    wenv wineboot -i >>"$LOG_FILE" 2>&1
+    run_with_progress "$(L "Installing the tiptoi Manager … this takes about a minute." "tiptoi Manager wird installiert … das dauert etwa eine Minute.")" \
+        wenv wine "$installer" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- >>"$LOG_FILE" 2>&1
+    wenv wineserver -w 2>/dev/null
+
+    if ! is_installed; then
+        ui_error "$(L "The installation did not finish. Details are in $LOG_FILE" "Die Installation ist nicht fertig geworden. Details stehen in $LOG_FILE")"
+        return 1
+    fi
+
+    ensure_drive_mapping
+    install_self
+
+    ui_info "$(L "Done! You will find \"tiptoi® Manager\" in your application menu.
+
+How to use it:
+1. Connect the pen with a DATA cable (charge-only cables do not work).
+2. Start \"tiptoi® Manager\" from the menu – PenBridge mounts the pen for you.
+3. When you close the manager, PenBridge offers to eject the pen safely." \
+                 "Fertig! „tiptoi® Manager“ findest du jetzt im Anwendungsmenü.
+
+So geht's:
+1. Stift mit einem DATENkabel anschließen (reine Ladekabel funktionieren nicht).
+2. „tiptoi® Manager“ aus dem Menü starten – PenBridge hängt den Stift selbst ein.
+3. Beim Schließen bietet PenBridge an, den Stift sicher auszuwerfen.")"
+    if ui_question "$(L "Start the tiptoi Manager now?" "tiptoi Manager jetzt starten?")"; then
+        do_run
+    fi
+}
+
+# Background loop: mount newly plugged pens and keep T: pointing at them
+watch_pen() {
+    local seen="" dev mp
+    while :; do
+        dev="" mp=""
+        if IFS=$'\t' read -r dev mp < <(find_pen); then
+            if [[ -z "$mp" && "$dev" != "$seen" ]]; then
+                log "pen $dev plugged in, mounting"
+                mount_pen "$dev"
+                IFS=$'\t' read -r dev mp < <(find_pen)
+            fi
+            seen="$dev"
+        else
+            seen=""
+        fi
+        update_pen_link "$mp"
+        sleep 2
+    done
+}
+
+do_run() {
+    local exe; exe=$(find_app_exe)
+    if [[ -z "$exe" ]]; then
+        do_install
+        return
+    fi
+    command -v wine >/dev/null || { ensure_wine || return 1; }
+
+    ensure_drive_mapping
+
+    # Mount an already connected pen before the manager starts looking
+    local dev="" mp=""
+    if IFS=$'\t' read -r dev mp < <(find_pen); then
+        [[ -z "$mp" ]] && mount_pen "$dev" && IFS=$'\t' read -r dev mp < <(find_pen)
+    fi
+    update_pen_link "$mp"
+    log "run: pen=${dev:-none} mount=${mp:-none}"
+
+    watch_pen &
+    local watcher=$!
+    trap 'kill "$watcher" 2>/dev/null' EXIT
+
+    (cd "$(dirname "$exe")" && env WINEPREFIX="$PREFIX" WINEDEBUG="-all" wine "$exe" >>"$LOG_FILE" 2>&1)
+    wenv wineserver -w 2>/dev/null
+
+    kill "$watcher" 2>/dev/null
+    wait "$watcher" 2>/dev/null
+    trap - EXIT
+
+    # Offer to eject the pen safely
+    dev="" mp=""
+    if IFS=$'\t' read -r dev mp < <(find_pen) && [[ -n "$mp" ]]; then
+        if ui_question "$(L "Eject the tiptoi pen safely now?" "tiptoi-Stift jetzt sicher auswerfen?")"; then
+            sync
+            if udisksctl unmount -b "$dev" >/dev/null 2>&1; then
+                local disk; disk=$(lsblk -n -p -o PKNAME "$dev" 2>/dev/null | head -n1)
+                udisksctl power-off -b "${disk:-$dev}" >/dev/null 2>&1
+                ui_info "$(L "You can unplug the pen now." "Du kannst den Stift jetzt abziehen.")"
+            else
+                ui_error "$(L "The pen could not be ejected – is a file manager window still using it? Please eject it in your file manager." \
+                              "Der Stift konnte nicht ausgeworfen werden – ist er noch in einem Dateimanager geöffnet? Bitte im Dateimanager auswerfen.")"
+            fi
+        fi
+    fi
+    update_pen_link ""
+}
+
+do_doctor() {
+    local out; out=$(mktemp)
+    {
+        echo "PenBridge $VERSION – $(L "diagnostics" "Diagnose")"
+        echo "========================================"
+        echo "Distribution: $(os_release PRETTY_NAME)"
+        echo "$(L "Desktop" "Desktop"): ${XDG_CURRENT_DESKTOP:-?} / ${XDG_SESSION_TYPE:-?}   UI: $UI"
+        echo "Wine: $(wine --version 2>/dev/null || L "NOT INSTALLED" "NICHT INSTALLIERT")"
+        if [[ -d $PREFIX ]]; then echo "Prefix: $PREFIX OK"; else echo "Prefix: $PREFIX $(L "(missing)" "(fehlt)")"; fi
+        echo "tiptoi Manager: $(find_app_exe || true)"
+        echo "$(L "Installer found" "Installer gefunden"): $(find_installer || true)"
+        echo
+        local dev="" mp=""
+        if IFS=$'\t' read -r dev mp < <(find_pen); then
+            echo "$(L "Pen" "Stift"): $dev  $(L "mounted at" "eingehängt unter") ${mp:-$(L "NOT MOUNTED" "NICHT EINGEHÄNGT")}"
+        else
+            L "Pen: not detected. Is it switched on and connected with a DATA cable?" "Stift: nicht erkannt. Ist er eingeschaltet und mit einem DATENkabel verbunden?"; echo
+        fi
+        echo "$DRIVE: -> $(readlink "$PREFIX/dosdevices/$DRIVE:" 2>/dev/null || echo -)"
+        echo "$PEN_LINK -> $(readlink "$PEN_LINK" 2>/dev/null || echo -)"
+        echo "$(L "Registry" "Registry") $DRIVE: = $(grep -o "^\"$DRIVE:\"=\"[a-z]*\"" "$PREFIX/system.reg" 2>/dev/null || echo -)"
+        echo
+        echo "$(L "USB storage devices" "USB-Speichergeräte"):"
+        lsblk -o NAME,LABEL,VENDOR,MODEL,TRAN,RM,FSTYPE,MOUNTPOINT 2>/dev/null | sed 's/^/  /'
+        echo
+        echo "Log: $LOG_FILE"
+        [[ -f "$LOG_FILE" ]] && grep -v '^$' "$LOG_FILE" | grep -E '^[0-9]{4}-' | tail -n 15 | sed 's/^/  /'
+    } >"$out" 2>&1
+    ui_textfile "$out"
+    rm -f "$out"
+}
+
+do_uninstall() {
+    ui_question "$(L "Remove the tiptoi Manager and PenBridge from this computer?
+
+Nothing on the pen is changed." "tiptoi Manager und PenBridge von diesem Computer entfernen?
+
+Auf dem Stift wird nichts verändert.")" || return 0
+    [[ -d "$PREFIX" ]] && wenv wineserver -k 2>/dev/null
+    rm -f "$DESKTOP_FILE"
+    [[ "$(readlink "$BIN_LINK" 2>/dev/null)" == "$SELF_COPY" ]] && rm -f "$BIN_LINK"
+    rm -rf "$DATA_DIR"
+    command -v update-desktop-database >/dev/null && update-desktop-database "$(dirname "$DESKTOP_FILE")" >/dev/null 2>&1
+    ui_info "$(L "PenBridge has been removed." "PenBridge wurde entfernt.")"
+}
+
+usage() {
+    cat <<EOF
+PenBridge $VERSION – $(L "run the tiptoi® Manager on Linux" "tiptoi® Manager unter Linux")
+$REPO_URL
+
+$(L "Usage" "Aufruf"): penbridge [command]
+
+  (none)            $(L "install on first start, afterwards start the manager" "beim ersten Mal installieren, danach den Manager starten")
+  install [FILE]    $(L "install / reinstall from tiptoi_Manager_Installer.exe" "aus tiptoi_Manager_Installer.exe (neu) installieren")
+  run               $(L "start the tiptoi Manager" "tiptoi Manager starten")
+  doctor            $(L "show diagnostics" "Diagnose anzeigen")
+  uninstall         $(L "remove everything again" "alles wieder entfernen")
+  --version         $(L "show version" "Version anzeigen")
+
+tiptoi® $(L "is a registered trademark of Ravensburger AG. PenBridge is not affiliated with Ravensburger." "ist eine eingetragene Marke der Ravensburger AG. PenBridge ist kein Projekt von Ravensburger.")
+EOF
+}
+
+main() {
+    if [[ $EUID -eq 0 ]]; then
+        ui_error "$(L "Please start PenBridge as a normal user, not as root." "Bitte PenBridge als normaler Benutzer starten, nicht als root.")"
+        exit 1
+    fi
+    case "${1:-}" in
+        "")              if is_installed; then do_run; else do_install; fi ;;
+        install)         shift; do_install "${1:-}" ;;
+        run)             do_run ;;
+        doctor)          do_doctor ;;
+        uninstall)       do_uninstall ;;
+        -V|--version)    echo "PenBridge $VERSION" ;;
+        -h|--help|help)  usage ;;
+        *.exe|*.EXE)     do_install "$1" ;;
+        *)               usage; exit 2 ;;
+    esac
+}
+
+main "$@"
