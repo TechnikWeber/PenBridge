@@ -27,6 +27,8 @@ version of the tiptoi Manager into its own Wine environment, adds a
 *tiptoi® Manager* entry to your application menu, mounts the pen when you plug
 it in and offers to eject it safely when you are done.
 
+![tiptoi Manager 5.3 running on Fedora Linux with PenBridge – the pen is shown as connected with 2.02 GB free](docs/screenshot.png)
+
 > tiptoi® is a registered trademark of Ravensburger AG. PenBridge is an
 > independent community project, not affiliated with or endorsed by
 > Ravensburger. It does not contain or redistribute any Ravensburger software –
