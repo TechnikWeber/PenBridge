@@ -40,6 +40,14 @@ long-standing Wine limitation ([WineHQ bug 16091](https://bugs.winehq.org/show_b
 Wine reports USB sticks as **fixed disks** (`DRIVE_FIXED`), and the tiptoi
 Manager only looks at **removable drives** (`DRIVE_REMOVABLE`).
 
+The bug was filed in November 2008 for an installer that would only write to a
+removable drive and, just like the tiptoi Manager, never found the inserted USB
+stick. Since then more applications have been added to it, such as the
+navigation software AutoMapa, Garmin tools and the DJ software rekordbox, and
+it is still open. We have
+reported the tiptoi Manager there as well, together with the root cause in
+Wine's mount manager and a proposed fix.
+
 PenBridge works around this: it creates a separate drive `T:` of type
 *removable* that always points at the mounted pen.
 
