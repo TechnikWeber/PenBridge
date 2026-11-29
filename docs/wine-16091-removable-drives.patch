@@ -1,0 +1,34 @@
+mountmgr.sys: Report removable udisks devices without media type as removable disks.
+
+Fixes WineHQ bug 16091 (USB mass storage reported as DRIVE_FIXED).
+Applies to Wine 11.x and current master. Tested with wine-11.21 on Fedora 45
+(only mountmgr.so changes): GetDriveTypeA() on the udisks-mounted tiptoi pen
+returns DRIVE_REMOVABLE instead of DRIVE_FIXED and the tiptoi Manager finds it
+without PenBridge's T: workaround.
+
+Wine-Bug: https://bugs.winehq.org/show_bug.cgi?id=16091
+---
+diff --git a/dlls/mountmgr.sys/dbus.c b/dlls/mountmgr.sys/dbus.c
+index 7d0f542..23b0ef9 100644
+--- a/dlls/mountmgr.sys/dbus.c
++++ b/dlls/mountmgr.sys/dbus.c
+@@ -267,6 +267,9 @@ static void udisks_new_device( const char *udi )
+         }
+     }
+ 
++    /* removable devices without a known media type (e.g. USB sticks) are
++     * removable disks, reported as DRIVE_REMOVABLE like on Windows */
++    if (removable && drive_type == DEVICE_UNKNOWN) drive_type = DEVICE_HARDDISK;
+     if (device)
+     {
+         if (removable) queue_device_op( ADD_DOS_DEVICE, udi, device, mount_point, drive_type, guid_ptr, NULL, label, NULL );
+@@ -438,6 +441,9 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
+             drive_type = DEVICE_DVD;
+         }
+     }
++    /* removable devices without a known media type (e.g. USB sticks) are
++     * removable disks, reported as DRIVE_REMOVABLE like on Windows */
++    if (removable && drive_type == DEVICE_UNKNOWN) drive_type = DEVICE_HARDDISK;
+     if (device)
+     {
+         if (removable) queue_device_op( ADD_DOS_DEVICE, udi, device, mount_point, drive_type, guid_ptr, id, label, NULL );
