@@ -255,6 +255,63 @@ update_pen_link() {
     fi
 }
 
+# --------------------------------------------------------------------------
+# Unfinished transfers
+#
+# The tiptoi Manager writes a title as NAME.temp and renames it to NAME.gme at
+# the end; the pen only plays .gme files. Under Linux the data first lands in
+# the page cache, so the manager looks finished while the pen is still being
+# written (about 15 s for 40 MB). Unplugging the pen in that window leaves a
+# complete NAME.temp but no NAME.gme ("Upps, die Datei ist nicht vorhanden").
+# --------------------------------------------------------------------------
+# Prints the .temp files in the pen's root directory, one per line
+pen_temp_files() {
+    [[ -n "${1:-}" && -d "$1" ]] || return 0
+    find "$1" -maxdepth 1 -type f -iname '*.temp' 2>/dev/null | sort
+}
+
+# Prints the cached copy of NAME.gme downloaded by the manager, if any
+cached_gme() {
+    local name="$1" f
+    while IFS= read -r -d '' f; do
+        [[ "${f##*/}" == "$name" ]] && { printf '%s\n' "$f"; return 0; }
+    done < <(find "$PREFIX/drive_c/users" -path '*/game_files/*' -type f -iname '*.gme' -print0 2>/dev/null)
+    return 1
+}
+
+# Renames every NAME.temp on the pen that is byte-identical to the manager's
+# downloaded NAME.gme. Only call this while the manager is not running.
+repair_pen() {
+    local mp="${1:-}" temp name cache fixed="" broken=""
+    [[ -n "$mp" && -d "$mp" ]] || return 0
+    sync
+    while IFS= read -r temp; do
+        [[ -n "$temp" ]] || continue
+        name="${temp##*/}"; name="${name%.*}.gme"
+        if cache=$(cached_gme "$name") && cmp -s "$temp" "$cache" && mv -f "$temp" "$mp/$name"; then
+            log "repair: ${temp##*/} -> $name"
+            fixed+="  • $name"$'\n'
+        else
+            log "repair: ${temp##*/} left alone (no identical copy in the manager cache)"
+            broken+="  • ${temp##*/}"$'\n'
+        fi
+    done < <(pen_temp_files "$mp")
+    [[ -n "$fixed" ]] && sync
+    if [[ -n "$fixed" ]]; then
+        ui_info "$(L "PenBridge finished an interrupted transfer. These titles are now on the pen:" \
+                     "PenBridge hat eine unterbrochene Übertragung abgeschlossen. Diese Titel sind jetzt auf dem Stift:")
+
+$fixed"
+    fi
+    if [[ -n "$broken" ]]; then
+        ui_info "$(L "These files on the pen are incomplete transfers. Please put the titles on the pen again with the tiptoi Manager:" \
+                     "Diese Dateien auf dem Stift sind unvollständig übertragen. Bitte die Titel im tiptoi Manager noch einmal aufspielen:")
+
+$broken"
+    fi
+    return 0
+}
+
 # The actual fix: a static drive T: of type "floppy" (= DRIVE_REMOVABLE).
 # Wine reports udisks-mounted USB sticks as DRIVE_FIXED (WineHQ bug 16091),
 # so the tiptoi Manager ignores them.
@@ -449,9 +506,10 @@ So geht's:
     fi
 }
 
-# Background loop: mount newly plugged pens and keep T: pointing at them
+# Background loop: mount newly plugged pens, keep T: pointing at them and
+# tell the user while a title is being written to the pen
 watch_pen() {
-    local seen="" dev mp
+    local seen="" dev mp stale="" temps writing=0
     while :; do
         dev="" mp=""
         if IFS=$'\t' read -r dev mp < <(find_pen); then
@@ -460,11 +518,33 @@ watch_pen() {
                 mount_pen "$dev"
                 IFS=$'\t' read -r dev mp < <(find_pen)
             fi
+            # .temp files already there when the pen appears are leftovers, not a running transfer
+            [[ "$dev" != "$seen" ]] && stale=$(pen_temp_files "$mp")
             seen="$dev"
         else
             seen=""
         fi
         update_pen_link "$mp"
+
+        temps=$(pen_temp_files "$mp")
+        if [[ -n "$temps" && "$temps" != "$stale" ]]; then
+            if [[ $writing == 0 ]]; then
+                log "transfer started: $(sed 's#.*/##' <<<"$temps" | paste -sd, -)"
+                ui_notify "$(L "Writing to the pen … please do not unplug it until PenBridge says it is done." \
+                               "Der Stift wird beschrieben … bitte nicht abziehen, bis PenBridge „fertig“ meldet.")"
+            fi
+            writing=1
+        elif [[ $writing == 1 ]]; then
+            writing=0
+            if [[ -n "$mp" ]]; then
+                log "transfer finished"
+                ui_notify "$(L "Done – the title is saved on the pen." "Fertig – der Titel ist auf dem Stift gespeichert.")"
+            else
+                log "pen removed during a transfer"
+                ui_notify "$(L "The pen was unplugged while a title was still being written! Plug it in again – PenBridge will finish the transfer when you close the tiptoi Manager." \
+                               "Der Stift wurde abgezogen, während noch ein Titel geschrieben wurde! Bitte wieder einstecken – PenBridge schließt die Übertragung beim Beenden des tiptoi Managers ab.")"
+            fi
+        fi
         sleep 2
     done
 }
@@ -486,6 +566,7 @@ do_run() {
     fi
     update_pen_link "$mp"
     log "run: pen=${dev:-none} mount=${mp:-none}"
+    repair_pen "$mp"
 
     watch_pen &
     local watcher=$!
@@ -498,9 +579,10 @@ do_run() {
     wait "$watcher" 2>/dev/null
     trap - EXIT
 
-    # Offer to eject the pen safely
+    # Finish interrupted transfers, then offer to eject the pen safely
     dev="" mp=""
     if IFS=$'\t' read -r dev mp < <(find_pen) && [[ -n "$mp" ]]; then
+        repair_pen "$mp"
         if ui_question "$(L "Eject the tiptoi pen safely now?" "tiptoi-Stift jetzt sicher auswerfen?")"; then
             sync
             if udisksctl unmount -b "$dev" >/dev/null 2>&1; then

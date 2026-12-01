@@ -95,7 +95,10 @@ From then on, start **tiptoi® Manager** from your application menu.
    if nothing happens when you plug in the pen, try another cable.
 2. Start *tiptoi® Manager* from the menu. PenBridge mounts the pen automatically,
    also when you plug it in while the manager is already open.
-3. When you close the manager, PenBridge asks whether to eject the pen safely.
+3. While a title is being written, PenBridge shows *"Writing to the pen … please
+   do not unplug it"* and then *"Done"*. **Wait for "Done"** – under Linux the
+   manager may already look finished while the pen is still being written.
+4. When you close the manager, PenBridge asks whether to eject the pen safely.
 
 Right-click the menu entry for **PenBridge diagnostics** and **Uninstall PenBridge**.
 
@@ -138,6 +141,7 @@ terminal). It shows whether Wine, the tiptoi Manager and the pen are found.
 | *"Pen not connected"* although the pen is plugged in | Make sure you started the manager from the *tiptoi® Manager* menu entry (PenBridge), not from a Wine menu entry. Run the diagnostics: the pen must be listed with a mount point. |
 | The pen was mounted at an unusual place | PenBridge follows the pen wherever it is mounted (`/run/media/…`, `/media/…`), no action needed. |
 | Black or empty window | Your Wine lacks working Direct3D 11. Install DXVK, e.g. `winetricks dxvk` with `WINEPREFIX=~/.local/share/penbridge/prefix`, or update Wine. |
+| *"Upps, die Datei ist nicht vorhanden"* – the manager said the transfer worked, but the pen does not know the title | The pen was unplugged before the transfer had finished, a `NAME.temp` was left on the pen. Plug it in, start and close the manager: PenBridge renames the `.temp` to `.gme` if it is identical to the manager's download, otherwise it asks you to transfer the title again. |
 | Installation hangs or fails | Look at `~/.local/share/penbridge/penbridge.log`. Remove everything with *Uninstall PenBridge* and try again. |
 
 ## How it works
@@ -154,6 +158,12 @@ terminal). It shows whether Wine, the tiptoi Manager and the pen are found.
 * While the manager runs, a small loop watches `lsblk` for a drive labelled
   `tiptoi` (or USB vendor *Tiptoi*), mounts it with `udisksctl` and points
   `~/.local/share/penbridge/pen` at its mount point.
+* The manager writes a title as `NAME.temp` and renames it to `NAME.gme` at the
+  end. Linux buffers the data, so the rename comes 10–20 s after the manager
+  looks finished. The loop reports when a `.temp` appears and disappears, and
+  warns if the pen is unplugged in between. Before starting and after closing
+  the manager PenBridge renames leftover `.temp` files that are byte-identical
+  to the manager's download (`…/LocalLow/Ravensburger AG/tiptoi® Manager/game_files`).
 
 Files PenBridge creates (all removed by *Uninstall PenBridge*):
 
