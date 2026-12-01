@@ -529,7 +529,9 @@ watch_pen() {
         temps=$(pen_temp_files "$mp")
         if [[ -n "$temps" && "$temps" != "$stale" ]]; then
             if [[ $writing == 0 ]]; then
-                log "transfer started: $(sed 's#.*/##' <<<"$temps" | paste -sd, -)"
+                local names="" t
+                while IFS= read -r t; do names+="${t##*/}, "; done <<<"$temps"
+                log "transfer started: ${names%, }"
                 ui_notify "$(L "Writing to the pen … please do not unplug it until PenBridge says it is done." \
                                "Der Stift wird beschrieben … bitte nicht abziehen, bis PenBridge „fertig“ meldet.")"
             fi
