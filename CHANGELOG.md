@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 – 2026-12-02
 
 * Safer transfers: while a title is written to the pen, PenBridge says so and
   reports when it is really done; it warns if the pen is unplugged too early.
