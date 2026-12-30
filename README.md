@@ -4,6 +4,7 @@
   <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-yellow">
   <a href="https://github.com/TechnikWeber/PenBridge/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/TechnikWeber/PenBridge?include_prereleases&label=download&color=2ea44f"></a>
   <a href="https://github.com/TechnikWeber/PenBridge/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/TechnikWeber/PenBridge/total?color=blue"></a>
+  <a href="https://github.com/TechnikWeber/PenBridge/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/TechnikWeber/PenBridge?style=flat&color=yellow"></a>
   <a href="https://github.com/TechnikWeber/PenBridge/actions/workflows/ci.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/TechnikWeber/PenBridge/ci.yml?branch=main&label=build"></a>
   <img alt="Platform: Linux" src="https://img.shields.io/badge/platform-Linux-blue">
   <img alt="UI: English | Deutsch" src="https://img.shields.io/badge/UI-English%20%7C%20Deutsch-informational">
